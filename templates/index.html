@@ -1,0 +1,529 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MAC Interactive Simulator</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet" />
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.5/font/bootstrap-icons.css" />
+    <style>
+      body {
+        background-color: #f4f6f9;
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
+        overflow-x: hidden;
+        font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+      }
+      .panel {
+        background: white;
+        border-radius: 12px;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.05);
+        padding: 20px;
+        height: 100%;
+        border: 1px solid #e9ecef;
+        display: flex;
+        flex-direction: column;
+      }
+      .step-item {
+        padding: 12px 15px;
+        margin-bottom: 8px;
+        border-radius: 8px;
+        border: 1px solid transparent;
+        color: #6c757d;
+        transition: all 0.3s;
+        display: flex;
+        align-items: center;
+      }
+      .step-item.active {
+        background-color: #0d6efd;
+        color: white;
+        border-color: #0b5ed7;
+        box-shadow: 0 4px 8px rgba(13,110,253,0.3);
+        font-weight: 500;
+        transform: translateX(5px);
+      }
+      .step-item.passed {
+        background-color: #f8f9fa;
+        border-color: #dee2e6;
+        color: #495057;
+      }
+      .step-num {
+        width: 28px; height: 28px;
+        border-radius: 50%;
+        background: rgba(0,0,0,0.1);
+        display: flex; align-items: center; justify-content: center;
+        margin-right: 12px;
+        font-weight: bold; font-size: 0.9em;
+      }
+
+      /* ---  SVG  --- */
+      /* The SVG viewBox is 0-1200. Dividers at x=450 (37.5%) and x=750 (62.5%). */
+      .diagram-wrapper {
+        position: relative;
+      }
+      .diagram-wrapper svg {
+        width: 100%;
+        height: auto;
+        max-height: 390px;
+        display: block;
+        overflow: visible; /* allows lines to extend below the viewBox */
+      }
+      .diagram-text  { font-family: "Times New Roman",serif; font-size: 20px; fill: #212529; }
+      .diagram-math  { font-family: "Times New Roman",serif; font-style: italic; font-size: 22px; fill: #212529; }
+      .data-display  {
+        font-family: "Courier New",monospace; font-size: 14px; fill: #555;
+        transition: opacity 0.3s; opacity: 0;
+        cursor: pointer; user-select: none;
+      }
+      .flow-line { fill: none; stroke: #333; stroke-width: 1.5; marker-end: url(#arrow); transition: stroke 0.3s, stroke-width 0.3s; }
+      @keyframes flowAnim { to { stroke-dashoffset: -24; } }
+      .active-flow  { stroke: #0d6efd; stroke-width: 3.5; stroke-dasharray: 12 6; animation: flowAnim 0.6s linear infinite; filter: drop-shadow(0 0 4px rgba(13,110,253,0.4)); }
+      .active-node  { fill: #e7f1ff; stroke: #0d6efd; stroke-width: 2.5; transition: all 0.3s; }
+      .success-flow { stroke: #198754; stroke-width: 3.5; filter: drop-shadow(0 0 4px rgba(25,135,84,0.4)); }
+      .error-flow   { stroke: #dc3545; stroke-width: 3.5; filter: drop-shadow(0 0 4px rgba(220,53,69,0.4)); }
+
+      /* ---  Variable Columns  --- */
+      /* Must be a flex row so widths mirror the exact SVG zone proportions */
+      .vars-row {
+        display: flex;
+        flex-direction: row;
+        margin: 0;
+        padding: 0;
+        flex: 1;
+      }
+      /* Source A = 0-450/1200 = 37.5% */
+      .var-col-a {
+        width: 37.5%;
+        padding: 10px 16px;
+        border-right: 2px dashed #adb5bd;
+        flex-shrink: 0;
+      }
+      /* Network Transit = 450-750/1200 = 25% */
+      .var-col-t {
+        width: 25%;
+        padding: 10px 12px;
+        border-right: 2px dashed #adb5bd;
+        flex-shrink: 0;
+      }
+      .var-col-t.mitm { background-color: #fffdf5; }
+      /* Destination B = 750-1200/1200 = 37.5% */
+      .var-col-b {
+        width: 37.5%;
+        padding: 10px 16px;
+        flex-shrink: 0;
+      }
+      .out-box {
+        background: #f8f9fa;
+        border: 1px solid #dee2e6;
+        border-radius: 6px;
+        padding: 5px 8px;
+        font-family: "Courier New", monospace;
+        font-size: 0.78rem;
+        color: #495057;
+        word-break: break-all;
+        min-height: 32px;
+        cursor: pointer;
+        user-select: none;
+      }
+      .out-box.mismatch { color: #dc3545; border-color: #dc3545; }
+
+      /* ---  Controls  --- */
+      .controls-area {
+        background: #f8f9fa;
+        border-radius: 8px;
+        padding: 12px 15px;
+        margin-top: 12px;
+        display: flex; flex-direction: column; align-items: center;
+        border: 1px solid #dee2e6;
+      }
+      .subtitle { font-size: 1.1rem; color: #495057; margin-bottom: 12px; text-align: center; min-height: 28px; }
+      .btn-icon { border-radius: 50%; width: 42px; height: 42px; display: flex; align-items: center; justify-content: center; font-size: 1.2rem; }
+    </style>
+  </head>
+  <body class="py-3">
+    <div class="container-fluid h-100 d-flex flex-column">
+      <h3 class="text-center mb-3 fw-bold text-dark">
+        <i class="bi bi-shield-check"></i> MAC Authentication Protocol
+      </h3>
+
+      <div class="row flex-grow-1">
+        <!-- LEFT PANEL -->
+        <div class="col-md-3">
+          <div class="panel">
+            <h5 class="mb-3 border-bottom pb-2">Algorithm Flow</h5>
+            <div id="step-0" class="step-item"><div class="step-num">0</div>Variables</div>
+            <div id="step-1" class="step-item"><div class="step-num">1</div>Hash: H(M)</div>
+            <div id="step-2" class="step-item"><div class="step-num">2</div>MAC: E(K, H(M))</div>
+            <div id="step-3" class="step-item"><div class="step-num">3</div>Concat: M ‖ MAC</div>
+            <div id="step-4" class="step-item"><div class="step-num">4</div>Network Transit</div>
+            <div id="step-5" class="step-item"><div class="step-num">5</div>Hash: H(M')</div>
+            <div id="step-6" class="step-item"><div class="step-num">6</div>Decrypt: D(K, MAC')</div>
+            <div id="step-7" class="step-item"><div class="step-num">7</div>Compare</div>
+          </div>
+        </div>
+
+        <!-- RIGHT PANEL -->
+        <div class="col-md-9">
+          <div class="panel">
+
+            <!-- SVG DIAGRAM -->
+            <!--
+              The svg overflow:visible + a very large y2 on the zone divider lines makes them
+              run down through the variable section below without any extra HTML elements.
+              The variable columns below are sized to match exactly: 37.5% | 25% | 37.5%.
+            -->
+            <div class="diagram-wrapper">
+              <svg viewBox="0 0 1200 420" id="main-diagram">
+                <defs>
+                  <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 0 L 10 5 L 0 10 z" fill="#333" />
+                  </marker>
+                  <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 0 L 10 5 L 0 10 z" fill="#0d6efd" />
+                  </marker>
+                </defs>
+
+
+
+                <!-- Sender shapes -->
+                <rect  id="node-m1"      x="50"  y="50"  width="70" height="90" fill="#fff" stroke="black" stroke-width="1.5"/>
+                <circle id="node-h1"     cx="220" cy="300" r="22"   fill="#fff" stroke="black" stroke-width="1.5"/>
+                <circle id="node-e"      cx="350" cy="300" r="22"   fill="#fff" stroke="black" stroke-width="1.5"/>
+                <circle id="node-cat"    cx="420" cy="95"  r="20"   fill="#fff" stroke="black" stroke-width="1.5"/>
+
+                <!-- Receiver shapes -->
+                <rect  id="node-m2"      x="800" y="50"  width="70" height="90" fill="#fff" stroke="black" stroke-width="1.5"/>
+                <rect  id="node-mac-box" x="800" y="140" width="70" height="35" fill="#e9ecef" stroke="black" stroke-width="1.5"/>
+                <circle id="node-h2"     cx="1020" cy="70"  r="22" fill="#fff" stroke="black" stroke-width="1.5"/>
+                <circle id="node-d"      cx="1020" cy="300" r="22" fill="#fff" stroke="black" stroke-width="1.5"/>
+
+                <!-- Flow paths -->
+                <path id="path-m1-cat" class="flow-line" d="M 120 95 L 390 95"/>
+                <path id="path-m1-h1"  class="flow-line" d="M 120 120 L 150 120 L 150 300 L 190 300"/>
+                <path id="path-h1-e"   class="flow-line" d="M 242 300 L 320 300"/>
+                <path id="path-e-cat"  class="flow-line" d="M 372 300 L 400 300 L 400 110 L 410 110"/>
+                <path id="path-k1"     class="flow-line" d="M 350 210 L 350 270"/>
+                <path id="path-net"    class="flow-line" d="M 440 95 L 790 95"/>
+                <path id="path-m2-h2"  class="flow-line" d="M 870 70 L 990 70"/>
+                <path id="path-mac-d"  class="flow-line" d="M 870 157 L 900 157 L 900 300 L 990 300"/>
+                <path id="path-k2"     class="flow-line" d="M 1020 210 L 1020 270"/>
+                <path id="path-h2-comp" class="flow-line" d="M 1042 70 L 1120 70 L 1120 160" marker-end="url(#arrow)"/>
+                <path id="path-d-comp"  class="flow-line" d="M 1042 300 L 1120 300 L 1120 210" marker-end="url(#arrow)"/>
+                <path d="M 710 240 L 800 160" stroke="#6c757d" stroke-dasharray="6,4" fill="none" marker-end="url(#arrow)"/>
+
+                <!-- Zone headers -->
+                <text x="225" y="30" text-anchor="middle" class="diagram-text" fill="#0d6efd" font-weight="bold">SOURCE A</text>
+                <text x="600" y="30" text-anchor="middle" class="diagram-text" fill="#ffc107" font-weight="bold">NETWORK TRANSIT</text>
+                <text x="975" y="30" text-anchor="middle" class="diagram-text" fill="#198754" font-weight="bold">DESTINATION B</text>
+
+                <!-- Static labels -->
+                <text x="20"   y="380" class="diagram-text">(b)</text>
+                <text x="85"   y="100" text-anchor="middle" class="diagram-math">M</text>
+                <text x="220"  y="306" text-anchor="middle" class="diagram-text">H</text>
+                <text x="350"  y="306" text-anchor="middle" class="diagram-text">E</text>
+                <text x="350"  y="200" text-anchor="middle" class="diagram-math">K</text>
+                <text x="420"  y="101" text-anchor="middle" class="diagram-text">||</text>
+                <text x="835"  y="100" text-anchor="middle" class="diagram-math">M</text>
+                <text x="710"  y="260" text-anchor="middle" class="diagram-text">E(K, H(M))</text>
+                <text x="1020" y="76"  text-anchor="middle" class="diagram-text">H</text>
+                <text x="1020" y="306" text-anchor="middle" class="diagram-text">D</text>
+                <text x="1020" y="200" text-anchor="middle" class="diagram-math">K</text>
+                <text x="1120" y="190" text-anchor="middle" class="diagram-text">Compare</text>
+
+                <!-- Dynamic data labels in SVG (truncated; click to expand) -->
+                <text id="disp-m1"   x="85"  y="155" text-anchor="middle" class="data-display" fill="#0d6efd"></text>
+                <text id="disp-k1"   x="380" y="200" class="data-display"></text>
+                <text id="disp-h1"   x="281" y="325" text-anchor="middle" class="data-display"></text>
+                <text id="disp-mac1" x="350" y="355" text-anchor="middle" class="data-display"></text>
+                <text id="disp-m2"   x="835" y="210" text-anchor="middle" class="data-display"></text>
+                <text id="disp-k2"   x="1045" y="200" class="data-display"></text>
+                <text id="disp-h2"   x="945" y="50"  text-anchor="middle" class="data-display"></text>
+                <text id="disp-dec"  x="920" y="340" text-anchor="middle" class="data-display"></text>
+                <text id="disp-comp" x="1120" y="240" text-anchor="middle" class="diagram-text" font-weight="bold"></text>
+              </svg>
+            </div>
+
+            <!-- VARIABLE PANELS — widths mirror SVG zone proportions exactly -->
+            <div class="vars-row">
+
+              <!-- Source A (0–37.5%) -->
+              <div class="var-col-a">
+                <p class="small fw-bold text-primary mb-1">Message (M)</p>
+                <input type="text" id="var-m1" class="form-control form-control-sm mb-2" value="Pay Alice $500" />
+                <p class="small fw-bold text-primary mb-1">Secret Key (K)</p>
+                <input type="text" id="var-k1" class="form-control form-control-sm mb-2" value="SuperSecret" />
+                <p class="small fw-bold text-primary mb-1" id="lbl-hash-a" style="display:none;">Hash H(M)</p>
+                <div class="out-box" id="out-hash-a" style="display:none;"></div>
+              </div>
+
+              <!-- Network Transit (37.5–62.5%) -->
+              <div class="var-col-t" id="grp-transit">
+                <p class="small fw-bold text-warning mb-1">Transit M' (MITM)</p>
+                <input type="text" id="var-m2" class="form-control form-control-sm mb-2" disabled />
+                <p class="small fw-bold text-warning mb-1">Transit MAC'</p>
+                <input type="text" id="var-mac2" class="form-control form-control-sm mb-2" disabled />
+                <p class="small fw-bold text-warning mb-1" id="lbl-appended" style="display:none;">M ‖ MAC (sent)</p>
+                <div class="out-box" id="out-appended" style="display:none;"></div>
+              </div>
+
+              <!-- Destination B (62.5–100%) -->
+              <div class="var-col-b">
+                <p class="small fw-bold text-success mb-1">Receiver Key (K')</p>
+                <input type="text" id="var-k2" class="form-control form-control-sm mb-2" value="SuperSecret" />
+                <p class="small fw-bold text-success mb-1" id="lbl-dec-b" style="display:none;">Decrypted MAC → H</p>
+                <div class="out-box" id="out-dec-b" style="display:none;"></div>
+              </div>
+
+            </div>
+
+            <!-- CONTROLS -->
+            <div class="controls-area">
+              <div class="subtitle fw-bold" id="subtitle">System Ready</div>
+              <div class="d-flex gap-3">
+                <button class="btn btn-outline-secondary btn-icon" onclick="changeStep(-1)" id="btn-prev">
+                  <i class="bi bi-caret-left-fill"></i>
+                </button>
+                <button class="btn btn-primary btn-icon" onclick="changeStep(1)" id="btn-next">
+                  <i class="bi bi-caret-right-fill"></i>
+                </button>
+              </div>
+            </div>
+
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      // State: step + MAC cache (Fernet nonce is random, must cache to keep MAC stable across steps)
+      let s = { step: 0, mac: "", macForM: null, macForK: null };
+
+      document.querySelectorAll("input").forEach(el =>
+        el.addEventListener("input", () => { syncVariables(); executeStateLogic(); })
+      );
+
+      // ---- Click on any .out-box or .data-display to toggle full/truncated ----
+      document.addEventListener("click", e => {
+        const el = e.target;
+        if (el.classList.contains("out-box")) {
+          const full = el.dataset.full;
+          if (!full) return;
+          el.dataset.expanded = el.dataset.expanded === "1" ? "0" : "1";
+          el.textContent = el.dataset.expanded === "1" ? full : truncate(full, 30);
+        } else {
+          // Collapse expanded SVG text when clicking elsewhere
+          document.querySelectorAll(".data-display").forEach(t => {
+            if (t.dataset.expanded === "1" && t !== el) {
+              t.dataset.expanded = "0";
+              if (t.dataset.full) t.textContent = truncate(t.dataset.full, 12);
+            }
+          });
+        }
+      });
+
+      // Allow SVG text to expand on click too
+      document.querySelectorAll(".data-display").forEach(el => {
+        el.addEventListener("click", e => {
+          e.stopPropagation();
+          const full = el.dataset.full;
+          if (!full) return;
+          el.dataset.expanded = el.dataset.expanded === "1" ? "0" : "1";
+          el.textContent = el.dataset.expanded === "1" ? full : truncate(full, 12);
+        });
+      });
+
+      async function api(endpoint, payload) {
+        const res = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+        return res.json();
+      }
+
+      function truncate(str, len) { return str.length > len ? str.substring(0, len) + "…" : str; }
+
+      function setDisp(id, text, len = 12) {
+        const el = document.getElementById(id);
+        el.dataset.full = text;
+        el.dataset.expanded = "0";
+        el.textContent = truncate(text, len);
+        el.style.opacity = "1";
+      }
+
+      function setOut(id, text, mismatch = false) {
+        const el = document.getElementById(id);
+        el.dataset.full = text;
+        el.dataset.expanded = "0";
+        el.textContent = truncate(text, 30);
+        el.className = "out-box" + (mismatch ? " mismatch" : "");
+        el.style.display = "";
+      }
+
+      function showExtra(elId, lblId) {
+        document.getElementById(elId).style.display = "";
+        document.getElementById(lblId).style.display = "";
+      }
+      function hideExtra(elId, lblId) {
+        document.getElementById(elId).style.display = "none";
+        document.getElementById(lblId).style.display = "none";
+      }
+
+      function syncVariables() {
+        if (s.step < 4) document.getElementById("var-m2").value = document.getElementById("var-m1").value;
+      }
+
+      function changeStep(delta) {
+        s.step = Math.max(0, Math.min(7, s.step + delta));
+        if (s.step > 7) s.step = 0;
+        executeStateLogic();
+      }
+
+      function resetVisuals() {
+        document.querySelectorAll(".flow-line").forEach(el => {
+          el.classList.remove("active-flow", "success-flow", "error-flow");
+          el.style.markerEnd = "url(#arrow)";
+        });
+        document.querySelectorAll("#main-diagram circle, #main-diagram rect").forEach(el => el.classList.remove("active-node"));
+        document.querySelectorAll(".data-display").forEach(el => { el.style.opacity = "0"; el.textContent = ""; el.dataset.full = ""; });
+        document.getElementById("disp-comp").textContent = "";
+
+        document.getElementById("btn-prev").disabled = s.step === 0;
+        document.querySelectorAll(".step-item").forEach((el, i) => {
+          el.classList.toggle("passed", i < s.step);
+          el.classList.toggle("active", i === s.step);
+        });
+
+        const isTransit = s.step >= 4;
+        document.getElementById("grp-transit").classList.toggle("mitm", isTransit);
+        document.getElementById("var-m2").disabled   = !isTransit;
+        document.getElementById("var-mac2").disabled = !isTransit;
+
+        hideExtra("out-hash-a",  "lbl-hash-a");
+        hideExtra("out-appended","lbl-appended");
+        hideExtra("out-dec-b",   "lbl-dec-b");
+      }
+
+      function activateFlow(ids) {
+        ids.forEach(id => {
+          const el = document.getElementById(id);
+          if (!el) return;
+          if (el.tagName === "path") { el.classList.add("active-flow"); el.style.markerEnd = "url(#arrow-blue)"; }
+          else el.classList.add("active-node");
+        });
+      }
+
+      async function executeStateLogic() {
+        resetVisuals();
+        syncVariables();
+
+        const v_m1 = document.getElementById("var-m1").value;
+        const v_k1 = document.getElementById("var-k1").value;
+        const v_m2 = document.getElementById("var-m2").value;
+        const v_k2 = document.getElementById("var-k2").value;
+        const narr = document.getElementById("subtitle");
+
+        setDisp("disp-m1", v_m1);
+        setDisp("disp-k1", v_k1);
+
+        let full_mac1 = "", hash2 = "", dec2 = "";
+
+        if (s.step >= 1) {
+          const r = await api("/api/hash", { data: v_m1 });
+          setDisp("disp-h1", r.hash);
+          showExtra("out-hash-a", "lbl-hash-a");
+          setOut("out-hash-a", r.hash);
+        }
+
+        if (s.step >= 2) {
+          // Only re-encrypt if message or key changed — Fernet nonce is random so we must cache
+          if (full_mac1 === "" && (s.macForM !== v_m1 || s.macForK !== v_k1)) {
+            const r = await api("/api/encrypt", { data: v_m1, key: v_k1 });
+            s.mac    = r.encrypted;
+            s.macForM = v_m1;
+            s.macForK = v_k1;
+          }
+          full_mac1 = s.mac;
+          setDisp("disp-mac1", full_mac1);
+          if (s.step < 4) document.getElementById("var-mac2").value = full_mac1;
+        }
+
+        if (s.step >= 3) {
+          const appended = v_m1 + " ‖ " + full_mac1;
+          showExtra("out-appended", "lbl-appended");
+          setOut("out-appended", appended);
+        }
+
+        if (s.step >= 4) {
+          setDisp("disp-m2", v_m2);
+          document.getElementById("disp-m2").style.fill = v_m1 !== v_m2 ? "red" : "#555";
+          setDisp("disp-k2", v_k2);
+          document.getElementById("disp-k2").style.fill = v_k1 !== v_k2 ? "red" : "#555";
+        }
+
+        if (s.step >= 5) {
+          const r = await api("/api/hash", { data: v_m2 });
+          hash2 = r.hash;
+          setDisp("disp-h2", hash2);
+        }
+
+        if (s.step >= 6) {
+          const ui_mac2 = document.getElementById("var-mac2").value;
+          const r = await api("/api/decrypt", { key: v_k2, data: ui_mac2 });
+          dec2 = r.error ? r.error : r.decrypted;
+          if (dec2.includes("FAIL") || dec2.includes("INVALID")) {
+            setDisp("disp-dec", dec2);
+            document.getElementById("disp-dec").style.fill = "red";
+            showExtra("out-dec-b", "lbl-dec-b");
+            setOut("out-dec-b", dec2, true);
+          } else {
+            const rd = await api("/api/hash", { data: v_m1 });
+            dec2 = rd.hash;
+            setDisp("disp-dec", dec2);
+            document.getElementById("disp-dec").style.fill = "#555";
+            showExtra("out-dec-b", "lbl-dec-b");
+            setOut("out-dec-b", dec2);
+          }
+        }
+
+        // Narration & flow highlights
+        const narratives = [
+          "System is ready. Adjust Sender Variables to begin.",
+          "Source A computes the SHA-256 Hash of the message.",
+          "Hash is encrypted using Symmetric Key K, generating the MAC.",
+          "The Plaintext M is appended to the MAC for transmission.",
+          "<span class='text-danger'><b>Network Transit:</b> Modify M' or MAC' to simulate a MITM attack!</span>",
+          "Destination B independently calculates the hash of the received M'.",
+          "Destination B attempts to decrypt the MAC using their Key K'.",
+          ""
+        ];
+        narr.innerHTML = narratives[s.step] || "";
+
+        const flowMap = [
+          [],
+          ["path-m1-h1","node-h1"],
+          ["path-h1-e","path-k1","node-e"],
+          ["path-m1-cat","path-e-cat","node-cat"],
+          ["path-net","node-m2","node-mac-box"],
+          ["path-m2-h2","node-h2"],
+          ["path-mac-d","path-k2","node-d"],
+          ["path-h2-comp","path-d-comp"]
+        ];
+        activateFlow(flowMap[s.step] || []);
+
+        if (s.step === 7) {
+          const comp = document.getElementById("disp-comp");
+          const p1   = document.getElementById("path-h2-comp");
+          const p2   = document.getElementById("path-d-comp");
+          const match = hash2 === dec2 && dec2 !== "";
+          narr.innerHTML = match
+            ? "<span class='text-success fw-bold'><i class='bi bi-check-circle-fill'></i> Match! Message is Authentic and has Data Integrity.</span>"
+            : "<span class='text-danger fw-bold'><i class='bi bi-x-octagon-fill'></i> Mismatch! Integrity/Authentication Failed.</span>";
+          comp.textContent = match ? "MATCH" : "FAIL";
+          comp.style.fill  = match ? "#198754" : "#dc3545";
+          p1.classList.add(match ? "success-flow" : "error-flow");
+          p2.classList.add(match ? "success-flow" : "error-flow");
+        }
+      }
+
+      executeStateLogic();
+    </script>
+  </body>
+</html>
