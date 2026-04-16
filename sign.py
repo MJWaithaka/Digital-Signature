@@ -1,103 +1,113 @@
-from flask import Flask, request, render_template_string, redirect, url_for
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import rsa, padding
 import json
+import base64
+from flask import Flask, request, render_template_string
+from cryptography.hazmat.primitives import hashes
+from cryptography.fernet import Fernet
 
 app = Flask(__name__)
 
-# --- SHARED GLOBAL DATA ---
-# In a real app, this would be a database.
-vault = {
-    "Alice": {"keys": None, "inbox": []},
-    "Bob": {"keys": None, "inbox": []}
-}
-
-def get_user_keys(username):
-    if vault[username]["keys"] is None:
-        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        vault[username]["keys"] = {
-            "private": private_key,
-            "public": private_key.public_key()
-        }
-    return vault[username]["keys"]
-
-# --- ROUTES ---
+# Key 'K' - Shared between Alice and Bob
+# In a real app, this would be a 32-byte secret.
+key = Fernet.generate_key()
+cipher_suite = Fernet(key)
 
 @app.route('/')
-def home():
-    return "<h1>Choose your Identity:</h1><a href='/user/Alice'>Login as Alice</a> | <a href='/user/Bob'>Login as Bob</a>"
-
-@app.route('/user/<username>')
-def user_dashboard(username):
-    keys = get_user_keys(username) # Ensure keys exist
-    messages = vault[username]["inbox"]
+def index():
     return render_template_string('''
-        <h1>Welcome, {{ user }}</h1>
-        <p>Your Public Key is registered on the server.</p>
-        <hr>
-        <h3>Send a Signed Message:</h3>
-        <form action="/send/{{ user }}" method="post">
-            To: <select name="recipient"><option>Alice</option><option>Bob</option></select><br>
-            Message: <input type="text" name="message"><br>
-            <button type="submit">Sign & Send</button>
+        <h1>Step 1: Compose Message (M)</h1>
+        <form action="/process_signing" method="post">
+            <textarea name="message" rows="4" cols="50">Pay Alice 5000 KES</textarea><br><br>
+            <button type="submit">Step 2: Generate Signature</button>
         </form>
-        <hr>
-        <h3>Your Inbox:</h3>
-        {% for m in messages %}
-            <div style="border:1px solid black; padding:10px; margin:5px;">
-                <b>From:</b> {{ m.sender }}<br>
-                <b>Message:</b> {{ m.content }}<br>
-                <b>Signature:</b> <small>{{ m.signature[:30] }}...</small><br>
-                <form action="/verify" method="post">
-                    <input type="hidden" name="sender" value="{{ m.sender }}">
-                    <input type="hidden" name="content" value="{{ m.content }}">
-                    <input type="hidden" name="signature" value="{{ m.signature }}">
-                    <button type="submit">Verify Signature</button>
-                </form>
-            </div>
-        {% endfor %}
-    ''', user=username, messages=messages)
+    ''')
 
-@app.route('/send/<sender>', methods=['POST'])
-def send_message(sender):
-    recipient = request.form['recipient']
-    content = request.form['message']
-    
-    # SIGNING (Using Sender's Private Key PR_s)
-    keys = get_user_keys(sender)
-    signature = keys["private"].sign(
-        content.encode(),
-        padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
-        hashes.SHA256()
-    )
-    
-    # POST TO RECIPIENT'S INBOX
-    vault[recipient]["inbox"].append({
-        "sender": sender,
-        "content": content,
-        "signature": signature.hex()
-    })
-    return redirect(url_for('user_dashboard', username=sender))
+@app.route('/process_signing', methods=['POST'])
+def process_signing():
+    m = request.form['message']
+    m_bytes = m.encode()
 
-@app.route('/verify', methods=['POST'])
-def verify():
-    sender = request.form['sender']
-    content = request.form['content'].encode()
-    signature = bytes.fromhex(request.form['signature'])
+    # --- SENDER SIDE PROCESSING ---
+    # 1. Hashing H(M)
+    digest = hashes.Hash(hashes.SHA256())
+    digest.update(m_bytes)
+    h_m = digest.finalize().hex()
+
+    # 2. Symmetric Encryption E(K, H(M))
+    signature = cipher_suite.encrypt(h_m.encode()).decode()
+
+    # 3. Create the Packet (M || Signature)
+    packet = {
+        "message": m,
+        "signature": signature
+    }
+
+    return render_template_string('''
+        <h1>Step 2: The Signing Process</h1>
+        <table border="1" cellpadding="10">
+            <tr><td><b>Original Message (M)</b></td><td>{{ m }}</td></tr>
+            <tr><td><b>Calculated Hash H(M)</b></td><td><small>{{ h_m }}</small></td></tr>
+            <tr><td><b>Encrypted Hash E(K, H(M))</b></td><td><small>{{ sig }}</small></td></tr>
+        </table>
+        
+        <h2>Step 3: Man-in-the-Middle (The "Network Wire")</h2>
+        <p>This is the packet <i>before</i> it reaches the receiver. Feel free to tamper with it!</p>
+        <form action="/process_verification" method="post">
+            <textarea name="tampered_packet" rows="10" cols="60">{{ packet_json }}</textarea><br><br>
+            <button type="submit">Step 4: Send to Receiver & Verify</button>
+        </form>
+    ''', m=m, h_m=h_m, sig=signature, packet_json=json.dumps(packet, indent=4))
+
+@app.route('/process_verification', methods=['POST'])
+def process_verification():
+    # Receive the (potentially tampered) packet
+    packet_data = json.loads(request.form['tampered_packet'])
+    m_prime = packet_data['message']
+    sig_prime = packet_data['signature']
+
+    # --- RECEIVER SIDE PROCESSING ---
+    error_log = ""
     
-    # VERIFICATION (Using Sender's Public Key PU_s from the vault)
-    sender_public_key = vault[sender]["keys"]["public"]
-    
+    # Path 1: Re-calculate Hash H(M')
+    digest = hashes.Hash(hashes.SHA256())
+    digest.update(m_prime.encode())
+    calculated_h_m = digest.finalize().hex()
+
+    # Path 2: Decrypt Signature D(K, S')
     try:
-        sender_public_key.verify(
-            signature,
-            content,
-            padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.MAX_LENGTH),
-            hashes.SHA256()
-        )
-        return "<h1>✅ SUCCESS: Signature is valid!</h1><p>The message definitely came from " + sender + ".</p>"
-    except:
-        return "<h1>❌ FAILED: Signature invalid!</h1><p>Warning: The message or signature was altered.</p>"
+        decrypted_h_m = cipher_suite.decrypt(sig_prime.encode()).decode()
+    except Exception:
+        decrypted_h_m = "DECRYPTION FAILED"
+        error_log = "Signature could not be decrypted. It may have been corrupted."
+
+    # Compare
+    match = (calculated_h_m == decrypted_h_m)
+
+    return render_template_string('''
+        <h1>Step 4: Receiver's Verification</h1>
+        <div style="display: flex; gap: 20px;">
+            <div style="border: 1px solid black; padding: 10px; flex: 1;">
+                <h3>Path A (H)</h3>
+                <p>Hash of received message:</p>
+                <code>{{ calc }}</code>
+            </div>
+            <div style="border: 1px solid black; padding: 10px; flex: 1;">
+                <h3>Path B (D)</h3>
+                <p>Decrypted hash from signature:</p>
+                <code>{{ dec }}</code>
+            </div>
+        </div>
+        
+        <div style="text-align: center; margin-top: 30px; padding: 20px; border: 3px solid {{ 'green' if match else 'red' }};">
+            <h2>Result: {{ 'COMPARE SUCCESS' if match else 'COMPARE FAILED' }}</h2>
+            {% if not match %}
+                <p style="color: red;"><b>ALERT:</b> The calculated hash and decrypted hash do not match! The message is unauthentic.</p>
+            {% else %}
+                <p style="color: green;">The hashes match. Message integrity and authenticity confirmed.</p>
+            {% endif %}
+            <p>{{ error_log }}</p>
+        </div>
+        <br><a href="/">Start Over</a>
+    ''', calc=calculated_h_m, dec=decrypted_h_m, match=match, error_log=error_log)
 
 if __name__ == '__main__':
-    app.run(debug=True, port=5000)
+    app.run(debug=True)
